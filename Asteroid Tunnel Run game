@@ -1,0 +1,1006 @@
+from OpenGL.GL import *
+from OpenGL.GLUT import *
+from OpenGL.GLU import *
+import math
+import random
+import time
+import os
+
+
+WINDOW_WIDTH, WINDOW_HEIGHT = 1000, 800
+camera_mode = "third"
+
+game_state = "START_SCREEN"
+ship_type  = 1
+
+player_x   = 0.0
+player_y   = 0.0
+bank_angle = 0.0
+life       = 3
+score      = 0.0
+level      = 1
+weapon_level  = 1
+shield_active = True
+shield_cooldown = 0.0
+
+is_paused    = False
+cheat_c      = False
+cheat_v      = False
+is_hyperspace   = False
+hyperspace_timer = 0.0
+
+keys_held = {'w': False, 's': False, 'a': False, 'd': False}
+
+player_speed_boost = 0.0   # extra speed added to base spd
+
+boss_active       = False
+boss_x            = 0.0
+boss_y            = 0.0
+boss_z            = -600.0
+boss_hp           = 0
+boss_max_hp       = 0
+boss_move_dir_x   = 1.0   
+boss_move_dir_y   = 1.0    
+boss_shoot_timer  = 0.0
+boss_bullets      = []     
+boss_defeated     = False
+boss_entry_done   = False 
+
+
+high_score = 0
+if os.path.exists("highscore.txt"):
+    try:
+        with open("highscore.txt", "r") as f:
+            high_score = int(f.read())
+    except:
+        pass
+
+def save_highscore():
+    global high_score, score
+    if int(score) > high_score:
+        high_score = int(score)
+        try:
+            with open("highscore.txt", "w") as f:
+                f.write(str(high_score))
+        except:
+            pass
+
+
+asteroids       = []
+powerups        = []
+bullets         = []
+particles       = []
+stars           = []
+last_time       = 0
+time_since_spawn = 0
+
+
+def reset_game():
+    global player_x, player_y, bank_angle, life, score, level, weapon_level, game_state
+    global shield_active, shield_cooldown, is_paused, cheat_c, cheat_v
+    global is_hyperspace, hyperspace_timer, asteroids, powerups, bullets
+    global particles, stars, time_since_spawn, last_time
+
+    game_state   = "START_SCREEN"
+    player_x     = 0.0
+    player_y     = 0.0
+    bank_angle   = 0.0
+    life         = 3
+    score        = 0.0
+    level        = 1
+    weapon_level = 1
+    shield_active   = True
+    shield_cooldown = 0.0
+    is_paused    = False
+    cheat_c      = False
+    cheat_v      = False
+    is_hyperspace    = False
+    hyperspace_timer = 0.0
+    time_since_spawn = 0
+    last_time        = 0
+
+    asteroids.clear()
+    powerups.clear()
+    bullets.clear()
+    particles.clear()
+    stars.clear()
+
+    for _ in range(200):
+        stars.append({
+            'x': random.uniform(-300, 300),
+            'y': random.uniform(-300, 300),
+            'z': random.uniform(-1000, 100)
+        })
+
+
+def spawn_asteroid():
+    if is_hyperspace:
+        return
+    is_comet = random.random() < 0.2
+    asteroids.append({
+        'x':          random.uniform(-80, 80),
+        'y':          random.uniform(-50, 50),
+        'z':          -1000,
+        'size':       random.uniform(3, 6) if is_comet else random.uniform(8, 18),
+        'speed_mult': 2.0 if is_comet else 1.0,
+        'color':      (0.0, 0.8, 1.0) if is_comet else (0.5, 0.4, 0.4),
+        'rot_angle':  0,
+        'rot_speed':  random.uniform(-100, 100),
+        'targeted':   False
+    })
+
+def spawn_powerup():
+    if is_hyperspace:
+        return
+    rv = random.random()
+    if rv < 0.35:
+        p_type = 'good'
+    elif rv < 0.65:
+        p_type = 'bad'
+    elif rv < 0.85:
+        p_type = 'weapon'
+    else:
+        p_type = 'speed'  
+    powerups.append({
+        'x':         random.uniform(-80, 80),
+        'y':         random.uniform(-50, 50),
+        'z':         -1000,
+        'type':      p_type,
+        'size':      4,
+        'rot_angle': 0
+    })
+
+def explode_object(x, y, z, color):
+    for _ in range(20):
+        angle = random.uniform(0, 360)
+        speed = random.uniform(50, 200)
+        particles.append({
+            'x': x, 'y': y, 'z': z,
+            'dx': math.cos(math.radians(angle)) * speed,
+            'dy': math.sin(math.radians(angle)) * speed,
+            'dz': random.uniform(-80, 80),
+            'life':  1.0,
+            'color': color
+        })
+
+
+def fire_bullet():
+    if game_state != "PLAYING" or is_hyperspace:
+        return
+    if weapon_level == 1:
+        bullets.append({'pos': [player_x, player_y, -10], 'dir': [0, 0, -1]})
+    elif weapon_level == 2:
+        bullets.append({'pos': [player_x - 4, player_y, -10], 'dir': [0, 0, -1]})
+        bullets.append({'pos': [player_x + 4, player_y, -10], 'dir': [0, 0, -1]})
+    elif weapon_level >= 3:
+        bullets.append({'pos': [player_x,     player_y, -10], 'dir': [0,     0, -1]})
+        bullets.append({'pos': [player_x - 3, player_y, -10], 'dir': [-0.15, 0, -1]})
+        bullets.append({'pos': [player_x + 3, player_y, -10], 'dir': [0.15,  0, -1]})
+
+
+def draw_text(x, y, text, color=(1, 1, 1), font=GLUT_BITMAP_HELVETICA_18):
+    glColor3f(*color)
+    glMatrixMode(GL_PROJECTION)
+    glPushMatrix()
+    glLoadIdentity()
+    gluOrtho2D(0, WINDOW_WIDTH, 0, WINDOW_HEIGHT)
+    glMatrixMode(GL_MODELVIEW)
+    glPushMatrix()
+    glLoadIdentity()
+    glRasterPos2f(x, y)
+    for ch in text:
+        glutBitmapCharacter(font, ord(ch))
+    glPopMatrix()
+    glMatrixMode(GL_PROJECTION)
+    glPopMatrix()
+    glMatrixMode(GL_MODELVIEW)
+
+
+def draw_tunnel():
+    """Draw a rectangular tunnel the ship flies through."""
+    level_colors = [
+        (0.0, 0.4, 0.8),   
+        (0.0, 0.7, 0.5),   
+        (0.7, 0.0, 0.7),   
+        (0.8, 0.6, 0.0),   
+        (0.8, 0.1, 0.1),   
+    ]
+    r, g, b = level_colors[(level - 1) % len(level_colors)]
+
+
+    glLineWidth(1.0)
+    glBegin(GL_LINES)
+    step = 100
+    for z in range(-1000, 50, step):
+        alpha = 0.3
+        glColor3f(r * alpha, g * alpha, b * alpha)
+        # Top
+        glVertex3f(-100, 60, z);  glVertex3f(100, 60, z)
+        # Bottom
+        glVertex3f(-100, -60, z); glVertex3f(100, -60, z)
+        # Left
+        glVertex3f(-100, -60, z); glVertex3f(-100, 60, z)
+        # Right
+        glVertex3f(100, -60, z);  glVertex3f(100, 60, z)
+    # Longitudinal lines
+    for x in range(-100, 101, 40):
+        glColor3f(r * 0.2, g * 0.2, b * 0.2)
+        glVertex3f(x, 60, -1000);  glVertex3f(x, 60, 50)
+        glVertex3f(x, -60, -1000); glVertex3f(x, -60, 50)
+    for y in range(-60, 61, 30):
+        glVertex3f(-100, y, -1000); glVertex3f(-100, y, 50)
+        glVertex3f(100, y, -1000);  glVertex3f(100, y, 50)
+    glEnd()
+
+
+def draw_environment():
+    level_colors = [(1,1,1), (0,1,1), (1,0,1), (1,1,0), (0,1,0)]
+    cr, cg, cb = level_colors[(level - 1) % len(level_colors)]
+
+    glLineWidth(1.5)
+    glBegin(GL_LINES)
+    star_tail = 400 if is_hyperspace else 15
+    for s in stars:
+        bright = 0.4 + 0.6 * (1 - abs(s['z']) / 1000)
+        glColor3f(cr * bright, cg * bright, cb * bright)
+        glVertex3f(s['x'], s['y'], s['z'])
+        glVertex3f(s['x'], s['y'], s['z'] - star_tail)
+    glEnd()
+    glLineWidth(1.0)
+
+    draw_tunnel()
+
+    if not is_hyperspace:
+        for a in asteroids:
+            glPushMatrix()
+            glTranslatef(a['x'], a['y'], a['z'])
+            glRotatef(a['rot_angle'], 1, 1, 1)
+            glColor3f(*a['color'])
+            q = gluNewQuadric()
+            gluSphere(q, a['size'], 14, 14)
+            glColor3f(a['color'][0]*0.5, a['color'][1]*0.5, a['color'][2]*0.5)
+            glPointSize(2)
+            R2 = a['size'] + 0.5
+            glBegin(GL_POINTS)
+            for _lat in range(0, 360, 30):
+                for _lon in range(0, 360, 30):
+                    _la = math.radians(_lat)
+                    _lo = math.radians(_lon)
+                    glVertex3f(R2*math.cos(_la)*math.cos(_lo),
+                               R2*math.cos(_la)*math.sin(_lo),
+                               R2*math.sin(_la))
+            glEnd()
+            glPointSize(1)
+            glPopMatrix()
+
+
+        for p in powerups:
+            glPushMatrix()
+            glTranslatef(p['x'], p['y'], p['z'])
+            glRotatef(p['rot_angle'], 1, 1, 1)
+            if p['type'] == 'good':
+                glColor3f(0.0, 1.0, 0.3)
+                glutSolidCube(p['size'])
+                glColor3f(0.0, 0.5, 0.2)
+                glPushMatrix()
+                glScalef(1.4, 1.4, 1.4)
+                glutSolidCube(p['size'] * 0.85)
+                glPopMatrix()
+            elif p['type'] == 'bad':
+                glColor3f(1.0, 0.1, 0.1)
+                q = gluNewQuadric()
+                gluSphere(q, p['size'], 10, 10)
+                glColor3f(0.6, 0.0, 0.0)
+                glPointSize(2)
+                R3 = p['size'] + 1
+                glBegin(GL_POINTS)
+                for _lat in range(0, 360, 40):
+                    for _lon in range(0, 360, 40):
+                        _la = math.radians(_lat)
+                        _lo = math.radians(_lon)
+                        glVertex3f(R3*math.cos(_la)*math.cos(_lo),
+                                   R3*math.cos(_la)*math.sin(_lo),
+                                   R3*math.sin(_la))
+                glEnd()
+                glPointSize(1)
+            elif p['type'] == 'weapon':
+                glColor3f(1.0, 1.0, 0.2)
+                glutSolidCube(p['size'] + 2)
+                glColor3f(0.5, 0.8, 1.0)
+                glPushMatrix()
+                glScalef(1.5, 1.5, 1.5)
+                glutSolidCube(p['size'] * 0.9)
+                glPopMatrix()
+            elif p['type'] == 'speed':
+                q2 = gluNewQuadric()
+                glColor3f(1.0, 0.4, 0.0)       
+                gluSphere(q2, p['size'], 12, 12)
+                glColor3f(1.0, 0.0, 0.8)        
+                glPointSize(4)
+                glBegin(GL_POINTS)
+                R = p['size'] + 3
+                for i in range(12):
+                    a = math.radians(i * 30)
+                    glVertex3f(R * math.cos(a), R * math.sin(a), 0)
+                glEnd()
+                glPointSize(1)
+            glPopMatrix()
+
+
+    glColor3f(1.0, 1.0, 0.0)
+    for b in bullets:
+        glPushMatrix()
+        glTranslatef(b['pos'][0], b['pos'][1], b['pos'][2])
+        glScalef(0.5, 0.5, 3.0)
+        glutSolidCube(2)
+        glPopMatrix()
+
+    for p in particles:
+        glPushMatrix()
+        glTranslatef(p['x'], p['y'], p['z'])
+        alpha = max(0, p['life'])
+        glColor3f(p['color'][0] * alpha, p['color'][1] * alpha, p['color'][2] * alpha)
+        glutSolidCube(max(0.5, 2 * alpha))
+        glPopMatrix()
+
+
+def draw_player():
+    glPushMatrix()
+    glTranslatef(player_x, player_y, 0)
+
+    if game_state == "GAME_OVER":
+        glTranslatef(0, -20, 0)
+        glRotatef(90, 1, 0, 0)
+    else:
+        glRotatef(bank_angle, 0, 0, 1)
+
+    q = gluNewQuadric()
+
+    if ship_type == 1:
+        glColor3f(0.8, 0.8, 0.9)
+        glPushMatrix(); glScalef(2.0, 0.5, 3.0); glutSolidCube(6); glPopMatrix()
+        glColor3f(0.0, 0.8, 1.0)
+        glPushMatrix(); glTranslatef(0, 2, 2); gluSphere(q, 3, 16, 16); glPopMatrix()
+        glColor3f(1.0, 0.3, 0.0)
+        glPushMatrix(); glTranslatef(-4, 0, 8)
+        gluCylinder(q, 1.5, 0.5, 4, 8, 4); glPopMatrix()
+        glPushMatrix(); glTranslatef(4, 0, 8)
+        gluCylinder(q, 1.5, 0.5, 4, 8, 4); glPopMatrix()
+        glColor3f(0.6, 0.6, 0.7)
+        glPushMatrix(); glTranslatef(-8, 0, 4); glScalef(2.5, 0.2, 1.5); glutSolidCube(5); glPopMatrix()
+        glPushMatrix(); glTranslatef( 8, 0, 4); glScalef(2.5, 0.2, 1.5); glutSolidCube(5); glPopMatrix()
+
+    elif ship_type == 2:
+        glColor3f(0.45, 0.45, 0.50)
+        glPushMatrix(); glScalef(3.2, 1.0, 2.2); glutSolidCube(5); glPopMatrix()
+        glColor3f(1.0, 0.8, 0.0)
+        glPushMatrix(); glTranslatef(0, 3, 0); glutSolidCube(4); glPopMatrix()
+        glColor3f(1.0, 0.2, 0.0)
+        glPushMatrix(); glTranslatef(-7, 0, 5)
+        gluSphere(q, 2.5, 12, 12); glPopMatrix()
+        glPushMatrix(); glTranslatef( 7, 0, 5)
+        gluSphere(q, 2.5, 12, 12); glPopMatrix()
+        glColor3f(0.3, 0.3, 0.35)
+        glPushMatrix(); glTranslatef(0, -3, 0); glScalef(3.5, 0.2, 2.5); glutSolidCube(4); glPopMatrix()
+
+    elif ship_type == 3:
+        glColor3f(0.0, 0.9, 0.2)
+        glPushMatrix(); glScalef(0.4, 0.4, 4.5); glutSolidCube(6); glPopMatrix()
+        glColor3f(0.5, 0.0, 0.9)
+        glPushMatrix(); glTranslatef(0, 0, 5); glScalef(5.5, 0.15, 1.2); glutSolidCube(6); glPopMatrix()
+        glColor3f(0.0, 1.0, 0.5)
+        glPushMatrix(); glTranslatef(0, 0, -14)
+        gluCylinder(q, 1.0, 0, 6, 10, 4); glPopMatrix()
+        glColor3f(1.0, 0.5, 0.0)
+        glPushMatrix(); glTranslatef(0, 0, 10)
+        gluCylinder(q, 1.5, 0.5, 5, 8, 4); glPopMatrix()
+
+    if shield_active and game_state != "GAME_OVER":
+        glColor3f(0.0, 0.6, 1.0)
+        glPointSize(3)
+        R = 14
+        glBegin(GL_POINTS)
+        for lat in range(0, 360, 25):
+            for lon in range(0, 360, 25):
+                la = math.radians(lat)
+                lo = math.radians(lon)
+                glVertex3f(
+                    R * math.cos(la) * math.cos(lo),
+                    R * math.cos(la) * math.sin(lo),
+                    R * math.sin(la)
+                )
+        glEnd()
+        glPointSize(1)
+
+    glPopMatrix()
+
+
+def draw_boss():
+    q = gluNewQuadric()
+    glPushMatrix()
+    glTranslatef(boss_x, boss_y, boss_z)
+
+    glColor3f(0.7, 0.0, 0.0)
+    glPushMatrix()
+    glScalef(4.5, 1.5, 2.0)
+    glutSolidCube(10)
+    glPopMatrix()
+
+    glColor3f(1.0, 0.2, 0.0)
+    glPushMatrix()
+    glTranslatef(0, 6, 0)
+    gluSphere(q, 6, 14, 14)
+    glPopMatrix()
+
+    glColor3f(0.5, 0.0, 0.0)
+    glPushMatrix()
+    glTranslatef(-28, 0, 0)
+    glScalef(3.0, 0.4, 0.8)
+    glutSolidCube(10)
+    glPopMatrix()
+
+    glPushMatrix()
+    glTranslatef(28, 0, 0)
+    glScalef(3.0, 0.4, 0.8)
+    glutSolidCube(10)
+    glPopMatrix()
+
+    glColor3f(1.0, 0.4, 0.0)
+    glPushMatrix()
+    glTranslatef(-22, 0, 8)
+    glRotatef(90, 1, 0, 0)
+    gluCylinder(q, 3, 5, 10, 10, 4)
+    glPopMatrix()
+
+    glPushMatrix()
+    glTranslatef(22, 0, 8)
+    glRotatef(90, 1, 0, 0)
+    gluCylinder(q, 3, 5, 10, 10, 4)
+    glPopMatrix()
+
+
+    glColor3f(0.8, 0.8, 0.0)
+    glPushMatrix()
+    glTranslatef(0, 0, 5)
+    glRotatef(90, 1, 0, 0)
+    gluCylinder(q, 2, 1, 14, 8, 4)
+    glPopMatrix()
+
+    glPopMatrix()
+
+    for bb in boss_bullets:
+        glPushMatrix()
+        glTranslatef(bb[0], bb[1], bb[2])
+        glColor3f(1.0, 0.0, 0.2)
+        gluSphere(q, 2.5, 8, 8)
+        glPopMatrix()
+
+    if boss_max_hp > 0:
+        hp_frac = boss_hp / boss_max_hp
+        bar_w   = 40.0
+        bar_h   = 3.0
+        bx      = boss_x - bar_w / 2
+        by      = boss_y + 18
+        bz      = boss_z
+        
+        glBegin(GL_QUADS)
+        glColor3f(0.3, 0.0, 0.0)
+        glVertex3f(bx,         by,      bz)
+        glVertex3f(bx + bar_w, by,      bz)
+        glVertex3f(bx + bar_w, by+bar_h,bz)
+        glVertex3f(bx,         by+bar_h,bz)
+
+        glColor3f(1.0 - hp_frac, hp_frac, 0.0)
+        glVertex3f(bx,                  by,      bz)
+        glVertex3f(bx + bar_w * hp_frac,by,      bz)
+        glVertex3f(bx + bar_w * hp_frac,by+bar_h,bz)
+        glVertex3f(bx,                  by+bar_h,bz)
+        glEnd()
+
+
+def display():
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+    glLoadIdentity()
+
+    target_x, target_y, target_z = player_x, player_y, -1000
+
+
+    if cheat_v and asteroids and game_state == "PLAYING" and not is_hyperspace:
+        closest = min(asteroids, key=lambda a: math.dist(
+            [player_x, player_y, 0], [a['x'], a['y'], a['z']]))
+        target_x, target_y, target_z = closest['x'], closest['y'], closest['z']
+
+    if camera_mode == "third":
+        gluLookAt(player_x, player_y + 20, 50,
+                  target_x, target_y, target_z,
+                  0, 1, 0)
+    else:
+
+        gluLookAt(player_x, player_y, -15,       
+                  player_x, player_y, -1000,       
+                  0, 1, 0)                          
+
+    draw_environment()
+    if boss_active:
+        draw_boss()
+    draw_player()
+
+
+    if camera_mode == "first" and shield_active and game_state != "GAME_OVER":
+        q = gluNewQuadric()
+        glPushMatrix()
+        glTranslatef(player_x, player_y, -30)  
+        glColor3f(0.0, 0.6, 1.0)
+        glPointSize(3)
+        R = 14
+        glBegin(GL_POINTS)
+        for lat in range(0, 360, 25):
+            for lon in range(0, 360, 25):
+                la = math.radians(lat)
+                lo = math.radians(lon)
+                glVertex3f(
+                    R * math.cos(la) * math.cos(lo),
+                    R * math.cos(la) * math.sin(lo),
+                    R * math.sin(la)
+                )
+        glEnd()
+        glPointSize(1)
+        glPopMatrix()
+
+    if game_state == "START_SCREEN":
+        draw_text(WINDOW_WIDTH//2 - 180, WINDOW_HEIGHT//2 + 120,
+                  "=== ASTEROID TUNNEL RUN : DELUXE ===", (0.0, 1.0, 1.0))
+        draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 + 80,
+                  f"ALL-TIME HIGH SCORE: {high_score}", (1.0, 1.0, 0.0))
+        draw_text(WINDOW_WIDTH//2 - 110, WINDOW_HEIGHT//2 + 40,
+                  "Select Your Spaceship:", (1.0, 1.0, 1.0))
+        draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 + 10,
+                  "Press '1'  -  Classic Interceptor", (0.8, 0.8, 1.0))
+        draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 - 20,
+                  "Press '2'  -  Heavy Tanker",        (0.8, 0.8, 1.0))
+        draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 - 50,
+                  "Press '3'  -  Agile Fighter",       (0.8, 0.8, 1.0))
+
+
+    elif game_state in ("PLAYING", "GAME_OVER"):
+        draw_text(10, WINDOW_HEIGHT - 28,
+                  f"Score: {int(score)}   High Score: {max(high_score, int(score))}",
+                  (1.0, 1.0, 0.0))
+        draw_text(10, WINDOW_HEIGHT - 54,
+                  f"Level: {level}   Weapon: {'I' * weapon_level}   Lives: {life}",
+                  (0.8, 1.0, 0.8))
+        if shield_active:
+            draw_text(10, WINDOW_HEIGHT - 80,
+                      "Shield: ACTIVE", (0.0, 0.8, 1.0))
+        else:
+            draw_text(10, WINDOW_HEIGHT - 80,
+                      f"Shield: Recharging... {int(shield_cooldown)}s", (1.0, 0.4, 0.0))
+        draw_text(10, WINDOW_HEIGHT - 106,
+                  f"Speed Boost: {int(player_speed_boost * 100)}%",
+                  (1.0, 0.4, 0.0))
+        if boss_active:
+            draw_text(WINDOW_WIDTH//2 - 100, WINDOW_HEIGHT - 30,
+                      f"!!! BOSS INCOMING !!! HP: {boss_hp}/{boss_max_hp}")
+
+        y_off = 132
+        if cheat_c:
+            draw_text(10, WINDOW_HEIGHT - y_off,
+                      "[C] Auto-Pilot: ON", (1.0, 0.6, 0.0)); y_off += 26
+        if cheat_v:
+            draw_text(10, WINDOW_HEIGHT - y_off,
+                      "[V] Auto-Cam: ON",   (1.0, 0.6, 0.0))
+
+        draw_text(WINDOW_WIDTH - 180, WINDOW_HEIGHT - 28,
+                  f"Cam: {'FIRST PERSON' if camera_mode == 'first' else 'THIRD PERSON'}",
+                  (0.6, 0.6, 0.6))
+
+        if is_hyperspace:
+            draw_text(WINDOW_WIDTH//2 - 220, WINDOW_HEIGHT//2 + 60,
+                      f">>> WARP SPEED: ENTERING SECTOR {level + 1} <<<",
+                      (0.0, 1.0, 1.0))
+            draw_text(WINDOW_WIDTH//2 - 100, WINDOW_HEIGHT//2 + 25,
+                      f"Warping in {hyperspace_timer:.1f}s...",
+                      (1.0, 1.0, 0.5))
+
+        if is_paused:
+            draw_text(WINDOW_WIDTH//2 - 60,  WINDOW_HEIGHT//2 + 20,
+                      "─── PAUSED ───", (1.0, 1.0, 1.0))
+            draw_text(WINDOW_WIDTH//2 - 80,  WINDOW_HEIGHT//2 - 15,
+                      "Press P to Resume", (0.7, 0.7, 0.7))
+
+        if game_state == "GAME_OVER":
+            if int(score) >= high_score and int(score) > 0:
+                draw_text(WINDOW_WIDTH//2 - 110, WINDOW_HEIGHT//2 + 60,
+                          "★  NEW HIGH SCORE!  ★", (1.0, 1.0, 0.0))
+            draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 + 20,
+                      "HULL DESTROYED!", (1.0, 0.2, 0.2))
+            draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 - 15,
+                      f"Final Score: {int(score)}", (1.0, 1.0, 1.0))
+            draw_text(WINDOW_WIDTH//2 - 130, WINDOW_HEIGHT//2 - 50,
+                      "Press R  to return to Menu", (0.7, 0.7, 0.7))
+
+    glutSwapBuffers()
+
+
+def animate():
+    global last_time, life, score, level, weapon_level, time_since_spawn
+    global player_x, player_y, shield_active, shield_cooldown, bank_angle
+    global game_state, is_hyperspace, hyperspace_timer, player_speed_boost
+    global boss_active, boss_x, boss_y, boss_z, boss_hp, boss_max_hp
+    global boss_move_dir_x, boss_move_dir_y, boss_shoot_timer, boss_bullets
+    global boss_defeated, boss_entry_done
+
+    current_time = time.time()
+    dt = current_time - last_time if last_time != 0 else 0
+    last_time = current_time
+
+    dt = min(dt, 0.05)
+
+    if is_paused or game_state != "PLAYING":
+        glutPostRedisplay()
+        return
+
+    if bank_angle > 0:   bank_angle = max(0, bank_angle - 100 * dt)
+    elif bank_angle < 0: bank_angle = min(0, bank_angle + 100 * dt)
+
+
+    if not cheat_c and not is_hyperspace:
+        spd = 0.15 + player_speed_boost
+        if keys_held.get('w') and player_y < 50:
+            player_y += spd
+        if keys_held.get('s') and player_y > -50:
+            player_y -= spd
+        if keys_held.get('a') and player_x > -80:
+            player_x -= spd
+            bank_angle = min(12, bank_angle + 1.5)
+        if keys_held.get('d') and player_x < 80:
+            player_x += spd
+            bank_angle = max(-12, bank_angle - 1.5)
+
+
+    if (not is_hyperspace and not boss_active and not boss_defeated
+            and score >= level * 3000):
+
+        boss_active      = True
+        boss_defeated    = False
+        boss_entry_done  = False
+        boss_x           = 0.0
+        boss_y           = 0.0
+        boss_z           = -950.0   
+        boss_max_hp      = 3 + level * 2
+        boss_hp          = boss_max_hp
+        boss_shoot_timer = 0.0
+        boss_move_dir_x  = 1.0
+        boss_move_dir_y  = 1.0
+        asteroids.clear()
+        powerups.clear()
+        bullets.clear()
+
+    if boss_active:
+    
+        if not boss_entry_done:
+            boss_z += 200 * dt
+            if boss_z >= -350:
+                boss_z = -350
+                boss_entry_done = True
+
+        else:
+            spd_boss = (30 + level * 5) * dt
+            boss_x += boss_move_dir_x * spd_boss
+            boss_y += boss_move_dir_y * spd_boss
+            if boss_x >  60: boss_move_dir_x = -1.0
+            if boss_x < -60: boss_move_dir_x =  1.0
+            if boss_y >  35: boss_move_dir_y = -1.0
+            if boss_y < -35: boss_move_dir_y =  1.0
+
+
+            shoot_interval = max(0.4, 2.0 - level * 0.15)
+            boss_shoot_timer += dt
+            if boss_shoot_timer >= shoot_interval:
+                boss_shoot_timer = 0.0
+                dx = player_x - boss_x
+                dy = player_y - boss_y
+                dz = 0 - boss_z
+                dist = math.hypot(dx, math.hypot(dy, dz))
+                if dist > 0:
+                    spd_b = 120 + level * 16
+                    boss_bullets.append([
+                        boss_x, boss_y, boss_z,
+                        dx/dist * spd_b,
+                        dy/dist * spd_b,
+                        dz/dist * spd_b
+                    ])
+
+        bb_remove = []
+        for bb in boss_bullets:
+            bb[0] += bb[3] * dt
+            bb[1] += bb[4] * dt
+            bb[2] += bb[5] * dt
+            if math.dist([bb[0], bb[1], bb[2]], [player_x, player_y, 0]) < 8:
+                bb_remove.append(bb)
+                if shield_active:
+                    if not cheat_c:
+                        shield_active   = False
+                        shield_cooldown = 15.0
+                else:
+                    life -= 1
+                    if life <= 0:
+                        save_highscore()
+                        game_state = "GAME_OVER"
+    
+            if bb[2] > 20 or bb[2] < -1500:
+                bb_remove.append(bb)
+        for bb in bb_remove:
+            if bb in boss_bullets: boss_bullets.remove(bb)
+
+
+        pb_remove = []
+        for b in bullets:
+            if math.dist(b['pos'], [boss_x, boss_y, boss_z]) < 20:
+                pb_remove.append(b)
+                boss_hp -= 1
+                if boss_hp <= 0:
+                    explode_object(boss_x, boss_y, boss_z, (1.0, 0.5, 0.0))
+                    boss_active  = False
+                    boss_defeated = True
+                    boss_bullets.clear()
+                    score += 100 + level * 50
+
+                    is_hyperspace    = True
+                    hyperspace_timer = 3.0
+        for b in pb_remove:
+            if b in bullets: bullets.remove(b)
+
+
+    if is_hyperspace:
+        hyperspace_timer -= dt
+        if hyperspace_timer <= 0:
+            is_hyperspace = False
+            boss_defeated = False
+            level        += 1
+            score        += 10
+
+
+    if cheat_c and not is_hyperspace:
+        shield_active = True
+        bad_pw  = [p for p in powerups if p['type'] == 'bad'    and p['z'] > -300]
+        weap_pw = [p for p in powerups if p['type'] == 'weapon' and p['z'] > -400]
+        closest_ast = (min(asteroids,
+                           key=lambda a: math.dist([player_x, player_y, 0],
+                                                   [a['x'],   a['y'],   a['z']]))
+                       if asteroids else None)
+
+        is_dodging = is_collecting = False
+
+
+        if bad_pw:
+            cb = min(bad_pw, key=lambda p: math.dist([player_x, player_y], [p['x'], p['y']]))
+            if math.dist([player_x, player_y], [cb['x'], cb['y']]) < 40:
+                is_dodging = True
+                if player_x < cb['x']: player_x -= 300 * dt
+                else:                  player_x += 300 * dt
+
+
+        if not is_dodging and weap_pw:
+            cw = min(weap_pw, key=lambda p: math.dist([player_x, player_y, 0],
+                                                      [p['x'], p['y'], p['z']]))
+            is_collecting = True
+            if player_x < cw['x']: player_x += 250 * dt; bank_angle = max(-45, bank_angle - 50 * dt)
+            if player_x > cw['x']: player_x -= 250 * dt; bank_angle = min(45,  bank_angle + 50 * dt)
+            if player_y < cw['y']: player_y += 250 * dt
+            if player_y > cw['y']: player_y -= 250 * dt
+
+        if not is_dodging and not is_collecting and closest_ast:
+            tx, ty = closest_ast['x'], closest_ast['y']
+            if player_x < tx: player_x += 250 * dt; bank_angle = max(-45, bank_angle - 50 * dt)
+            if player_x > tx: player_x -= 250 * dt; bank_angle = min(45,  bank_angle + 50 * dt)
+            if player_y < ty: player_y += 250 * dt
+            if player_y > ty: player_y -= 250 * dt
+            if abs(player_x - tx) < 5 and abs(player_y - ty) < 5 and closest_ast['z'] > -400:
+                if random.random() < 0.2:
+                    fire_bullet()
+
+
+    base_speed = 300 + (level * 100) + (score * 0.05)
+
+    if not is_hyperspace:
+        score += dt * 5
+
+    if not shield_active and not cheat_c:
+        shield_cooldown -= dt
+        if shield_cooldown <= 0:
+            shield_active = True
+
+    time_since_spawn += dt
+    spawn_rate = max(0.1, 0.5 - (level * 0.05) - (score * 0.0001))
+    if time_since_spawn > spawn_rate and not is_hyperspace and not boss_active:
+        if random.random() < 0.1:
+            spawn_powerup()
+        else:
+            spawn_asteroid()
+        time_since_spawn = 0
+
+
+    star_speed = base_speed * 10 if is_hyperspace else base_speed * 1.5
+    for s in stars:
+        s['z'] += star_speed * dt
+        if s['z'] > 100:
+            s['z'] = -1000
+            s['x'] = random.uniform(-300, 300)
+            s['y'] = random.uniform(-300, 300)
+
+    bullets_to_remove   = []
+    asteroids_to_remove = []
+    powerups_to_remove  = []
+
+    for b in bullets:
+        b['pos'][0] += b['dir'][0] * 1200 * dt
+        b['pos'][1] += b['dir'][1] * 1200 * dt
+        b['pos'][2] += b['dir'][2] * 1200 * dt
+        if b['pos'][2] < -1200:
+            bullets_to_remove.append(b)
+
+
+    for p in powerups:
+        p['z']         += base_speed * dt
+        p['rot_angle'] += 100 * dt
+        if (math.dist([player_x, player_y, 0], [p['x'], p['y'], p['z']]) < p['size'] + 5
+                and p['z'] > -10):
+            powerups_to_remove.append(p)
+            if p['type'] == 'good':
+                shield_active   = True
+                shield_cooldown = 0
+            elif p['type'] == 'bad':
+                shield_active = False
+                life         -= 1
+                weapon_level  = max(1, weapon_level - 1)
+                if life <= 0:
+                    save_highscore()
+                    game_state = "GAME_OVER"
+            elif p['type'] == 'weapon':
+                weapon_level = min(3, weapon_level + 1)
+                score       += 50
+            elif p['type'] == 'speed':
+                player_speed_boost = min(player_speed_boost + 0.05, 0.4)
+                score += 20
+        if p['z'] > 10:
+            powerups_to_remove.append(p)
+
+
+    hit_asteroids = set()
+    for a in asteroids:
+        a['z']         += base_speed * a['speed_mult'] * dt
+        a['rot_angle'] += a['rot_speed'] * dt
+
+        if (math.dist([player_x, player_y, 0], [a['x'], a['y'], a['z']]) < a['size'] + 5
+                and a['z'] > -10):
+            if a not in asteroids_to_remove:
+                asteroids_to_remove.append(a)
+            explode_object(a['x'], a['y'], a['z'], a['color'])
+            if shield_active:
+                if not cheat_c:
+                    shield_active   = False
+                    shield_cooldown = 15.0
+            else:
+                life        -= 1
+                weapon_level = max(1, weapon_level - 1)
+                if life <= 0:
+                    save_highscore()
+                    game_state = "GAME_OVER"
+
+
+        for b in bullets:
+            if b in bullets_to_remove:
+                continue
+            if math.dist(b['pos'], [a['x'], a['y'], a['z']]) < a['size'] + 2:
+                bullets_to_remove.append(b)
+                if a not in asteroids_to_remove:
+                    asteroids_to_remove.append(a)
+                explode_object(a['x'], a['y'], a['z'], a['color'])
+                score += int(a['size'] * 10)
+                break
+
+        if a['z'] > 10 and a not in asteroids_to_remove:
+            asteroids_to_remove.append(a)
+
+
+    particles_to_remove = []
+    for p in particles:
+        p['x']    += p['dx'] * dt
+        p['y']    += p['dy'] * dt
+        p['z']    += p['dz'] * dt
+        p['life'] -= dt * 1.5
+        if p['life'] <= 0:
+            particles_to_remove.append(p)
+
+
+    for b in bullets_to_remove:
+        if b in bullets: bullets.remove(b)
+    for a in asteroids_to_remove:
+        if a in asteroids: asteroids.remove(a)
+    for p in powerups_to_remove:
+        if p in powerups: powerups.remove(p)
+    for p in particles_to_remove:
+        if p in particles: particles.remove(p)
+
+    glutPostRedisplay()
+
+
+def keyboard_listener(key, x, y):
+    global player_x, player_y, bank_angle, is_paused
+    global cheat_c, cheat_v, game_state, ship_type, last_time
+
+    key = key.decode('utf-8').lower()
+
+    if game_state == "START_SCREEN":
+        if key in ['1', '2', '3']:
+            ship_type  = int(key)
+            game_state = "PLAYING"
+            last_time  = time.time()
+        return
+
+    move_speed = 5.0
+
+    if key == 'r':
+        reset_game()
+    elif key == 'p':
+        is_paused = not is_paused
+    elif key == 'c':
+        cheat_c = not cheat_c
+    elif game_state == "PLAYING" and not is_paused and not is_hyperspace:
+        if key == 'v':
+            cheat_v = not cheat_v
+        elif key == ' ':
+            fire_bullet()
+
+    if key in keys_held:
+        keys_held[key] = True
+
+    glutPostRedisplay()
+
+
+
+def mouse_listener(button, state, x, y):
+    global camera_mode
+    if button == GLUT_RIGHT_BUTTON and state == GLUT_DOWN:
+        camera_mode = "first" if camera_mode == "third" else "third"
+    glutPostRedisplay()
+
+
+def keyboard_up_listener(key, x, y):
+    try:
+        k = key.decode('utf-8').lower()
+        if k in keys_held:
+            keys_held[k] = False
+    except:
+        pass
+
+
+def main():
+    glutInit()
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH)
+    glutInitWindowSize(WINDOW_WIDTH, WINDOW_HEIGHT)
+    glutInitWindowPosition(0, 0)
+    glutCreateWindow(b"Asteroid Tunnel Run - Deluxe")
+
+    glEnable(GL_DEPTH_TEST)
+    glClearColor(0.0, 0.0, 0.02, 1.0)  
+
+    glMatrixMode(GL_PROJECTION)
+    glLoadIdentity()
+    gluPerspective(60, WINDOW_WIDTH / WINDOW_HEIGHT, 1, 2000.0)
+    glMatrixMode(GL_MODELVIEW)
+
+    reset_game()
+
+    glutDisplayFunc(display)
+    glutIdleFunc(animate)
+    glutKeyboardFunc(keyboard_listener)
+    glutKeyboardUpFunc(keyboard_up_listener)
+    glutMouseFunc(mouse_listener)
+
+    glutMainLoop()
+
+if __name__ == "__main__":
+    main()
+
